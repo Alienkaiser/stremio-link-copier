@@ -1,67 +1,195 @@
 
-const express = require('express');
-const path = require('path');
-const app = express();
-const PORT = process.env.PORT || 7000;
-const TORRENTIO = 'https://torrentio.strem.fun';
-app.disable('x-powered-by');
-app.use(express.static(path.join(__dirname, 'public')));
+const express = require("express");
 
-function valid(type, id) {
-  return ['movie','series'].includes(type) && typeof id === 'string' &&
-    id.length > 0 && id.length <= 300 && !/[\\/\\\\\\u0000-\\u001f]/.test(id);
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json());
+app.use(express.static("public"));
+
+const TORRENTIO = "https://torrentio.strem.fun";
+
+function isValidType(type) {
+  return type === "movie" || type === "series";
 }
-function magnet(hash, sources = []) {
-  if (!/^[a-f0-9]{40}$/i.test(hash || '') && !/^[a-z2-7]{32}$/i.test(hash || '')) return null;
-  const p = new URLSearchParams({xt:`urn:btih:${hash}`});
-  for (const s of sources) {
-    if (typeof s !== 'string') continue;
-    const t = s.startsWith('tracker:') ? s.slice(8) : s;
-    if (/^(udp|https?):\\/\\//i.test(t)) p.append('tr', t);
+
+function makeMagnet(stream) {
+  if (stream.url && stream.url.startsWith("magnet:")) {
+    return stream.url;
   }
-  return `magnet:?${p}`;
-}
-function extract(streams) {
-  const out = [], seen = new Set();
-  for (const s of streams || []) {
-    let link = null, kind = '';
-    if (typeof s.url === 'string' && (s.url.startsWith('magnet:?') || /\\.torrent(?:[?#]|$)/i.test(s.url))) {
-      link = s.url; kind = link.startsWith('magnet:') ? 'Magnet link' : 'Torrent URL';
-    } else if (s.infoHash) {
-      link = magnet(s.infoHash, s.sources); kind = 'Magnet link';
+
+  if (!stream.infoHash) {
+    return null;
+  }
+
+  const params = new URLSearchParams();
+  params.set("xt", "urn:btih:" + stream.infoHash);
+
+  if (stream.title) {
+    params.set("dn", stream.title.split("\n")[0]);
+  }
+
+  if (Array.isArray(stream.sources)) {
+    for (const source of stream.sources) {
+      let tracker = source;
+
+      if (tracker.startsWith("tracker:")) {
+        tracker = tracker.substring(8);
+      }
+
+      if (
+        tracker.startsWith("udp://") ||
+        tracker.startsWith("http://") ||
+        tracker.startsWith("https://")
+      ) {
+        params.append("tr", tracker);
+      }
     }
+  }
+
+  return "magnet:?" + params.toString();
+}
+
+function extractLinks(streams) {
+  const links = [];
+  const seen = new Set();
+
+  for (const stream of streams) {
+    let link = null;
+
+    if (stream.url) {
+      if (
+        stream.url.startsWith("magnet:") ||
+        stream.url.startsWith("http://") ||
+        stream.url.startsWith("https://")
+      ) {
+        link = stream.url;
+      }
+    }
+
+    if (!link) {
+      link = makeMagnet(stream);
+    }
+
     if (link && !seen.has(link)) {
       seen.add(link);
-      out.push({label:[s.name,s.description].filter(Boolean).join(' — ') || 'Torrent source',kind,link});
+
+      links.push({
+        name: stream.name || "Torrentio",
+        title: stream.title || "Stream link",
+        url: link
+      });
     }
   }
-  return out;
+
+  return links;
 }
-async function torrentio(type,id) {
-  if (!valid(type,id)) throw Object.assign(new Error('Unsupported media type or ID'),{status:400});
-  const u = `${TORRENTIO}/stream/${type}/${encodeURIComponent(id)}.json`;
-  const r = await fetch(u,{headers:{accept:'application/json'},signal:AbortSignal.timeout(15000)});
-  if (!r.ok) throw new Error(`Torrentio returned HTTP ${r.status}`);
-  const j = await r.json();
-  return Array.isArray(j.streams) ? j.streams : [];
+
+async function getTorrentioStreams(type, id) {
+  if (!isValidType(type)) {
+    throw new Error("Unsupported media type");
+  }
+
+  const safeId = encodeURIComponent(id);
+
+  const response = await fetch(
+    TORRENTIO + "/stream/" + type + "/" + safeId + ".json"
+  );
+
+  if (!response.ok) {
+    throw new Error("Torrentio returned HTTP " + response.status);
+  }
+
+  const data = await response.json();
+
+  return Array.isArray(data.streams) ? data.streams : [];
 }
-app.get('/manifest.json',(_,res)=>res.json({
-  id:'org.example.stremio-link-copier',version:'0.1.0',name:'Stremio Link Copier',
-  description:'Companion page for copying links returned by Torrentio.',
-  resources:['stream'],types:['movie','series'],idPrefixes:['tt','kitsu'],catalogs:[],
-  behaviorHints:{configurable:false,configurationRequired:false}
-}));
-app.get('/stream/:type/:id.json',async(req,res)=>{
+
+app.get("/health", (req, res) => {
+  res.json({
+    status: "ok",
+    service: "Stremio Link Copier"
+  });
+});
+
+app.get("/manifest.json", (req, res) => {
+  res.json({
+    id: "community.stremio.linkcopier",
+    version: "1.0.0",
+    name: "Link Copier",
+    description: "Copy links returned by Torrentio",
+    resources: ["stream"],
+    types: ["movie", "series"],
+    idPrefixes: ["tt", "kitsu"]
+  });
+});
+
+app.get("/stream/:type/:id.json", async (req, res) => {
   try {
-    const streams=await torrentio(req.params.type,req.params.id);
-    const base=`${req.protocol}://${req.get('host')}`;
-    const page=`${base}/?type=${encodeURIComponent(req.params.type)}&id=${encodeURIComponent(req.params.id)}`;
-    res.json({streams:[{name:'LINK COPIER',description:'Open companion page to copy Torrentio links',externalUrl:page},...streams]});
-  } catch(e) { res.status(e.status||502).json({streams:[],error:e.message}); }
+    const type = req.params.type;
+    const id = req.params.id;
+
+    if (!isValidType(type)) {
+      return res.status(400).json({ streams: [] });
+    }
+
+    const streams = await getTorrentioStreams(type, id);
+
+    const baseUrl =
+      req.protocol + "://" + req.get("host");
+
+    const copierUrl =
+      baseUrl +
+      "/?type=" +
+      encodeURIComponent(type) +
+      "&id=" +
+      encodeURIComponent(id);
+
+    const copierStream = {
+      name: "LINK COPIER",
+      title: "Open Link Copier to view and copy available links",
+      externalUrl: copierUrl
+    };
+
+    res.json({
+      streams: [copierStream, ...streams]
+    });
+  } catch (error) {
+    console.error("Stream error:", error.message);
+    res.status(500).json({ streams: [] });
+  }
 });
-app.get('/api/links',async(req,res)=>{
-  try { res.set('Cache-Control','no-store'); res.json({links:extract(await torrentio(String(req.query.type||''),String(req.query.id||'')))}); }
-  catch(e) { res.status(e.status||502).json({error:e.message,links:[]}); }
+
+app.get("/api/links", async (req, res) => {
+  try {
+    const type = req.query.type;
+    const id = req.query.id;
+
+    if (!type || !id || !isValidType(type)) {
+      return res.status(400).json({
+        error: "Please provide a valid type and ID."
+      });
+    }
+
+    const streams = await getTorrentioStreams(type, id);
+    const links = extractLinks(streams);
+
+    res.json({
+      type,
+      id,
+      count: links.length,
+      links
+    });
+  } catch (error) {
+    console.error("Link error:", error.message);
+
+    res.status(500).json({
+      error: "Could not retrieve links from Torrentio.",
+      details: error.message
+    });
+  }
 });
-app.get('/health',(_,res)=>res.json({ok:true}));
-app.listen(PORT,()=>console.log(`Listening on ${PORT}`));
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log("Stremio Link Copier running on port " + PORT);
+});
