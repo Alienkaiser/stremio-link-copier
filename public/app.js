@@ -35,7 +35,17 @@ function render(items) {
     .map(item => ({
       name: item.name || item.label || "Torrentio",
       title: item.title || "Stream link",
-      url: item.url || item.link || item.magnet || ""
+      url: (() => {
+  const value = item.url || item.link || item.magnet || "";
+
+  if (value.startsWith("magnet:")) {
+    const params = new URLSearchParams(value.substring(7));
+    params.delete("dn");
+    return "magnet:?" + params.toString();
+  }
+
+  return value;
+})()
     }))
     .filter(item => typeof item.url === "string" && item.url.length > 0);
 
