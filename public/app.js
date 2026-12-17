@@ -44,7 +44,7 @@ function cleanLink(value) {
 }
 
 function render(items) {
-  links = items
+  links = (Array.isArray(items) ? items : [])
     .map(item => ({
       name: item.name || item.label || "Torrentio",
       title: item.title || "Stream link",
