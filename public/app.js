@@ -39,9 +39,16 @@ function render(items) {
   const value = item.url || item.link || item.magnet || "";
 
   if (value.startsWith("magnet:")) {
-    const params = new URLSearchParams(value.substring(7));
-    params.delete("dn");
-    return "magnet:?" + params.toString();
+  const params = new URLSearchParams(value.substring(7));
+  params.delete("dn");
+
+  const hash = params.get("xt");
+
+  if (hash) {
+    return "magnet:?xt=" + hash.replace(/%3A/gi, ":");
+  }
+
+  return value;
   }
 
   return value;
