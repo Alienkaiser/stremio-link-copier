@@ -28,33 +28,29 @@ async function copy(text) {
   }
 }
 
+// Convert magnet links into SPlayer-friendly format.
+function cleanLink(value) {
+  if (!value || typeof value !== "string") return "";
+
+  if (!value.startsWith("magnet:")) return value;
+
+  const params = new URLSearchParams(value.substring(7));
+  const hash = params.get("xt");
+
+  if (!hash) return value;
+
+  // Keep the torrent hash and remove the display name.
+  return "magnet:?xt=" + hash.replace(/%3A/gi, ":");
+}
+
 function render(items) {
-  // The server returns name, title and url.
-  // Also accept older link and magnet field names.
   links = items
     .map(item => ({
       name: item.name || item.label || "Torrentio",
       title: item.title || "Stream link",
-      url: (() => {
-  const value = item.url || item.link || item.magnet || "";
-
-  if (value.startsWith("magnet:")) {
-  const params = new URLSearchParams(value.substring(7));
-  params.delete("dn");
-
-  const hash = params.get("xt");
-
-  if (hash) {
-    return "magnet:?xt=" + hash.replace(/%3A/gi, ":");
-  }
-
-  return value;
-  }
-
-  return value;
-})()
+      url: cleanLink(item.url || item.link || item.magnet || "")
     }))
-    .filter(item => typeof item.url === "string" && item.url.length > 0);
+    .filter(item => item.url.length > 0);
 
   $("list").replaceChildren();
   $("all").disabled = links.length === 0;
